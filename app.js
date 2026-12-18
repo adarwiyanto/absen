@@ -8,15 +8,51 @@ if (testPage && location.hash) {
 let token=sessionStorage.getItem(tokenKey)||'',stream=null,kind='',state=null,busy=false,gpsTimer=null,samples=[];const msg=t=>$('msg').textContent=t;let device=localStorage.getItem('adena_device');if(!device){device=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');localStorage.setItem('adena_device',device)}
 async function api(action,body={}){const res=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({action,...body}),cache:'no-store',credentials:'omit'});const data=await res.json();if(!res.ok){if(res.status===401&&action!=='login'){token='';sessionStorage.removeItem(tokenKey);stop();$('app').hidden=true;$('login').hidden=false}throw Error(data.error||'Server tidak tersedia')}return data}
 let attempt = 0;
+const kindLabels = {
+  in: 'Masuk', break_start: 'Mulai Istirahat', break_end: 'Selesai Istirahat', out: 'Pulang'
+};
+const kindButtons = {
+  in: 'inButton', break_start: 'breakStartButton', break_end: 'breakEndButton', out: 'outButton'
+};
 function updateButtons() {
-  $('inButton').disabled = busy || (!state?.owner_test && kind !== 'in');
-  $('outButton').disabled = busy || (!state?.owner_test && kind !== 'out');
+  for (const [eventKind, button] of Object.entries(kindButtons)) {
+    $(button).disabled = busy || !state ||
+      (!state.owner_test && !state.allowed_kinds?.includes(eventKind));
+  }
 }
 function stop(){attempt++;clearTimeout(gpsTimer);gpsTimer=null;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;$('video').hidden=true;$('submit').hidden=true;$('cancel').hidden=true;$('preview').hidden=true;samples=[];busy=false;$('cameraPlaceholder').hidden=false;$('gpsStatus').textContent='Belum diperiksa';$('gpsStatus').className='';$('gpsDetail').textContent='Aktifkan GPS';updateButtons()}
-function render(s){state=s;$('ownerTestBanner').hidden=!s.owner_test;$('login').hidden=true;$('app').hidden=false;$('name').textContent=s.person.name;$('branch').textContent=s.person.label;$('employeeCode').textContent=s.owner_test?'Sesi uji owner':'ID Pegawai: '+s.person.code;$('profileInfo').textContent=s.person.name+' · '+s.person.code+' · '+s.person.label;$('today').textContent=s.date+' · WIB';const i=s.events.find(e=>e.kind==='in'),o=s.events.find(e=>e.kind==='out');kind=!i?'in':!o?'out':'';$('status').replaceChildren();for(const [label,event] of [['Jam Masuk',i],['Jam Pulang',o]]){const d=document.createElement('div'),l=document.createElement('small'),v=document.createElement('strong');l.textContent=label;v.textContent=event?event.recorded_at.slice(11,16):'—';d.append(l,v);$('status').append(d)}updateButtons();if(!s.location)msg('Lokasi cabang belum diatur. Kamera dan GPS tetap bisa diperiksa.');$('history').replaceChildren();for(const e of s.history){const d=document.createElement('div');d.className='event';d.textContent=e.recorded_at+' · '+(e.kind==='in'?'Masuk':'Pulang')+' · '+e.status;$('history').append(d)}}
+function render(s) {
+  state = s;
+  $('ownerTestBanner').hidden = !s.owner_test;
+  $('login').hidden = true;
+  $('app').hidden = false;
+  $('name').textContent = s.person.name;
+  $('branch').textContent = s.person.label;
+  $('employeeCode').textContent = s.owner_test ? 'Sesi uji owner' : 'ID Pegawai: ' + s.person.code;
+  $('profileInfo').textContent = s.person.name + ' · ' + s.person.code + ' · ' + s.person.label;
+  $('today').textContent = s.date + ' · WIB';
+  $('status').replaceChildren();
+  for (const [eventKind, label] of Object.entries(kindLabels)) {
+    const event = s.events.find(e => e.kind === eventKind);
+    const d = document.createElement('div'), l = document.createElement('small'), v = document.createElement('strong');
+    l.textContent = label;
+    v.textContent = event ? event.recorded_at.slice(11, 16) : '—';
+    d.append(l, v);
+    $('status').append(d);
+  }
+  updateButtons();
+  if (!s.location) msg('Lokasi cabang belum diatur. Kamera dan GPS tetap bisa diperiksa.');
+  $('history').replaceChildren();
+  for (const e of s.history) {
+    const d = document.createElement('div');
+    d.className = 'event';
+    d.textContent = e.recorded_at + ' · ' + (kindLabels[e.kind] || e.kind) + ' · ' + e.status;
+    $('history').append(d);
+  }
+}
 $('loginForm').onsubmit=async e=>{e.preventDefault();msg('');const b=e.target.querySelector('button');b.disabled=true;try{const r=await api('login',{key:$('key').value.trim(),password:$('pw').value,device});token=r.token;sessionStorage.setItem(tokenKey,token);$('pw').value='';render(await api('state'))}catch(e){msg(e.message)}finally{b.disabled=false}};
 async function startAttendance(selectedKind) {
-  if (busy || (!state?.owner_test && kind !== selectedKind)) return;
+  if (busy || !state || (!state.owner_test && !state.allowed_kinds?.includes(selectedKind))) return;
   const current = ++attempt;
   kind = selectedKind;
   busy = true;
@@ -41,8 +77,8 @@ async function startAttendance(selectedKind) {
     if (current !== attempt) return;
     const ready = samples.length >= 3;
     $('submit').hidden = !(cameraReady && ready && state.location);
-    $('submit').textContent = 'Foto & ' + (state.owner_test ? 'uji absen ' : 'absen ') +
-      (kind === 'in' ? 'masuk' : 'pulang');
+    const action = kind === 'in' || kind === 'out' ? 'absen ' + kindLabels[kind].toLowerCase() : kindLabels[kind].toLowerCase();
+    $('submit').textContent = 'Foto & ' + (state.owner_test ? 'uji ' : '') + action;
     if (!cameraReady) return;
     if (ready) {
       msg(state.location ? 'Kamera dan GPS siap.' :
@@ -109,4 +145,5 @@ async function startAttendance(selectedKind) {
 $('cancel').onclick=()=>{stop();msg('Dibatalkan')};$('submit').onclick=async()=>{if(!stream||samples.length<3)return;$('submit').disabled=true;try{const v=$('video'),c=$('canvas');if(!v.videoWidth)throw Error('Kamera belum siap');const scale=Math.min(1,960/Math.max(v.videoWidth,v.videoHeight));c.width=Math.round(v.videoWidth*scale);c.height=Math.round(v.videoHeight*scale);c.getContext('2d').drawImage(v,0,0,c.width,c.height);const photo=c.toDataURL('image/jpeg',.78).split(',')[1];const recent=samples.filter(x=>Date.now()-x.time<120000);if(recent.length<3)throw Error('GPS kedaluwarsa, ulangi');const current=attempt;const {challenge}=await api('challenge');if(current!==attempt)return;const r=await api('submit',{challenge,kind,samples:recent,photo});stop();render(await api('state'));msg(r.test?'Uji absen berhasil. Kamera, GPS, dan radius lokasi lolos.':r.status==='review'?'Absen tersimpan, menunggu verifikasi.':'Absen berhasil tersimpan.')}catch(e){stop();msg(e.message)}finally{$('submit').disabled=false}};
 $('logout').onclick=async()=>{stop();try{await api('logout')}catch{}token='';sessionStorage.removeItem(tokenKey);$('app').hidden=true;$('login').hidden=false;msg('')};window.addEventListener('pagehide',stop);if(testPage){$('loginForm').hidden=true;$('ownerTestHelp').hidden=false}if(token)api('state').then(render).catch(e=>msg(e.message));
 
-$('inButton').onclick=()=>{startAttendance('in')};$('outButton').onclick=()=>{startAttendance('out')};$('eye').onclick=()=>{const p=$('pw');p.type=p.type==='password'?'text':'password';$('eye').textContent=p.type==='password'?'Lihat':'Tutup'};for(const b of document.querySelectorAll('nav button'))b.onclick=()=>{stop();for(const n of ['attendance','history','profile'])$(n+'Panel').hidden=n!==b.dataset.tab;for(const x of document.querySelectorAll('nav button'))x.classList.toggle('active',x===b)};
+for (const [eventKind, button] of Object.entries(kindButtons)) $(button).onclick = () => startAttendance(eventKind);
+$('eye').onclick=()=>{const p=$('pw');p.type=p.type==='password'?'text':'password';$('eye').textContent=p.type==='password'?'Lihat':'Tutup'};for(const b of document.querySelectorAll('nav button'))b.onclick=()=>{stop();for(const n of ['attendance','history','profile'])$(n+'Panel').hidden=n!==b.dataset.tab;for(const x of document.querySelectorAll('nav button'))x.classList.toggle('active',x===b)};
